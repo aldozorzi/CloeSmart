@@ -133,6 +133,13 @@ static const char PAGE_HTML[] PROGMEM = R"rawliteral(
     </form>
   </section>
 
+  <section>
+    <h2>System</h2>
+    <div class="row">
+      <button class="secondary" id="reboot-btn" onclick="rebootDevice()">Reboot device</button>
+    </div>
+  </section>
+
   <div id="message"></div>
 </main>
 
@@ -213,6 +220,17 @@ $('ota-form').addEventListener('submit', e => {
 
 refresh();
 setInterval(refresh, 5000);
+
+async function rebootDevice() {
+  if (!confirm('Reboot ESP32 now? Alexa discovery will restart.')) return;
+  try {
+    const r = await fetch('/api/reboot', { method: 'POST' });
+    if (r.ok) show('Rebooting...', false);
+    else throw new Error('Reboot failed');
+  } catch (e) {
+    show(e.message, true);
+  }
+}
 </script>
 </body>
 </html>
@@ -400,6 +418,156 @@ static void handleNotFound() {
   sendJson(404, "{\"ok\":false,\"error\":\"Not found\"}");
 }
 
+static void handleReboot() {
+  if (!requireAuth()) return;
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/plain", "Rebooting...");
+  delay(500);
+  ESP.restart();
+}
+
+// WeMo/UPnP endpoints for Alexa local discovery (no auth)
+static void handleSetupXML() {
+  String ip = WiFi.localIP().toString();
+  String xml = "<?xml version=\"1.0\"?>\n"
+               "<root xmlns=\"urn:Belkin:device-1-0\">\n"
+               "  <specVersion><major>1</major><minor>0</minor></specVersion>\n"
+               "  <device>\n"
+               "    <deviceType>urn:Belkin:device:controllee:1</deviceType>\n"
+               "    <friendlyName>Stufa</friendlyName>\n"
+               "    <manufacturer>Belkin International Inc.</manufacturer>\n"
+               "    <modelName>WeMo Switch</modelName>\n"
+               "    <modelNumber>1.0</modelNumber>\n"
+               "    <UDN>uuid:Socket-1_0-221438K0101A89</UDN>\n"
+               "    <serialNumber>221438K0101A89</serialNumber>\n"
+               "    <binaryState>0</binaryState>\n"
+               "    <serviceList>\n"
+               "      <service>\n"
+               "        <serviceType>urn:Belkin:service:basicevent:1</serviceType>\n"
+               "        <serviceId>urn:Belkin:serviceId:basicevent:1</serviceId>\n"
+               "        <controlURL>/upnp/control/basicevent1</controlURL>\n"
+               "        <eventSubURL>/upnp/event/basicevent1</eventSubURL>\n"
+               "        <SCPDURL>/eventservice.xml</SCPDURL>\n"
+               "      </service>\n"
+               "    </serviceList>\n"
+               "  </device>\n"
+               "</root>\n";
+  xml.replace("192.168.8.125", ip); // placeholder, not used in XML
+  server.send(200, "text/xml", xml);
+}
+
+static void handleEventServiceXML() {
+  String xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+               "<scpd xmlns=\"urn:Belkin:service-1-0\">\n"
+               "  <specVersion><major>1</major><minor>0</minor></specVersion>\n"
+               "  <actionList>\n"
+               "    <action>\n"
+               "      <name>SetBinaryState</name>\n"
+               "      <argumentList>\n"
+               "        <argument>\n"
+               "          <retval/>\n"
+               "          <name>BinaryState</name>\n"
+               "          <relatedStateVariable>BinaryState</relatedStateVariable>\n"
+               "          <direction>in</direction>\n"
+               "        </argument>\n"
+               "      </argumentList>\n"
+               "    </action>\n"
+               "    <action>\n"
+               "      <name>GetBinaryState</name>\n"
+               "      <argumentList>\n"
+               "        <argument>\n"
+               "          <retval/>\n"
+               "          <name>BinaryState</name>\n"
+               "          <relatedStateVariable>BinaryState</relatedStateVariable>\n"
+               "          <direction>out</direction>\n"
+               "        </argument>\n"
+               "      </argumentList>\n"
+               "    </action>\n"
+               "  </actionList>\n"
+               "  <serviceStateTable>\n"
+               "    <stateVariable sendEvents=\"yes\">\n"
+               "      <name>BinaryState</name>\n"
+               "      <dataType>Boolean</dataType>\n"
+               "      <defaultValue>0</defaultValue>\n"
+               "    </stateVariable>\n"
+               "  </serviceStateTable>\n"
+               "</scpd>\n";
+  server.send(200, "text/xml", xml);
+}
+
+static void handleBasicevent1() {
+  // Parse SOAP action
+  String soapAction = server.header("SOAPACTION");
+  String body = server.arg("plain");
+  
+  if (body.length() == 0 && server.hasArg("plain") == false) {
+    // Try to get body from stream
+    body = server.arg("plain");
+  }
+  
+  // WeMo sends raw POST body, not form data
+  if (server.method() == HTTP_POST) {
+    // Read raw body
+    WiFiClient client = server.client();
+    if (client.connected()) {
+      while (client.available()) {
+        body += (char)client.read();
+      }
+    }
+  }
+  
+  String response;
+  bool isGet = body.indexOf("GetBinaryState") >= 0;
+  bool isSet = body.indexOf("SetBinaryState") >= 0;
+  
+  if (isGet) {
+    // Return current state
+    bool state = isStoveEnabled;
+    response = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+               "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\n"
+               "  <s:Body>\n"
+               "    <u:GetBinaryStateResponse xmlns:u=\"urn:Belkin:service:basicevent:1\">\n"
+               "      <BinaryState>" + String(state ? 1 : 0) + "</BinaryState>\n"
+               "    </u:GetBinaryStateResponse>\n"
+               "  </s:Body>\n"
+               "</s:Envelope>\n";
+    server.send(200, "text/xml", response);
+    return;
+  }
+  
+  if (isSet) {
+    // Parse BinaryState from SOAP
+    int idx = body.indexOf("<BinaryState>");
+    if (idx >= 0) {
+      idx += 13;
+      int endIdx = body.indexOf("</BinaryState>", idx);
+      if (endIdx > idx) {
+        String val = body.substring(idx, endIdx);
+        val.trim();
+        bool newState = (val == "1" || val.equalsIgnoreCase("true"));
+        
+        String cmd = newState ? CMD_ON : CMD_OFF;
+        processCommand(cmd);
+        
+        response = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                   "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\n"
+                   "  <s:Body>\n"
+                   "    <u:SetBinaryStateResponse xmlns:u=\"urn:Belkin:service:basicevent:1\">\n"
+                   "      <BinaryState>" + String(newState ? 1 : 0) + "</BinaryState>\n"
+                   "    </u:SetBinaryStateResponse>\n"
+                   "  </s:Body>\n"
+                   "</s:Envelope>\n";
+        server.send(200, "text/xml", response);
+        return;
+      }
+    }
+  }
+  
+  // Default response
+  server.send(400, "text/plain", "Bad Request");
+}
+
+
 void taskWebServer(void *pvParameters) {
   LOG("Web server task started.");
 
@@ -412,7 +580,15 @@ void taskWebServer(void *pvParameters) {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/command", HTTP_POST, handleCommand);
+  server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/update", HTTP_POST, handleOtaFinished, handleOtaUpload);
+
+  // WeMo/UPnP endpoints for Alexa (NO auth)
+  server.on("/setup.xml", HTTP_GET, handleSetupXML);
+  server.on("/eventservice.xml", HTTP_GET, handleEventServiceXML);
+  server.on("/upnp/control/basicevent1", HTTP_POST, handleBasicevent1);
+  server.on("/upnp/event/basicevent1", HTTP_POST, handleBasicevent1); // eventing
+
   server.onNotFound(handleNotFound);
   server.begin();
 

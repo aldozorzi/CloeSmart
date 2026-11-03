@@ -8,6 +8,7 @@
 #include "web_server.h"
 #include "thermometer.h"
 #include "button.h"
+#include "hue_bridge.h"
 
 void setup() {
   Serial.begin(115200);
@@ -55,6 +56,8 @@ void setup() {
   xTaskCreatePinnedToCore(taskThermometer,  "Thermometer",  4096, NULL, 2, NULL, 1);
   xTaskCreatePinnedToCore(taskButton,       "Button",       2048, NULL, 2, NULL, 1);
   xTaskCreatePinnedToCore(taskWebServer,    "WebServer",    8192, NULL, 2, NULL, 0);
+  xTaskCreatePinnedToCore(taskHueBridge,    "HueBridge",    4096, NULL, 1, NULL, 1);
+  xTaskCreatePinnedToCore(taskHueSSDP,      "HueSSDP",      4096, NULL, 1, NULL, 1);
   bot.sendMessage(CHAT_ID_VAL, MSG_SYSTEM_ONLINE, "Markdown");
 
   LOG("FreeRTOS System Started.");

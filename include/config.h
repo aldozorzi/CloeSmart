@@ -24,11 +24,11 @@ const IPAddress SECONDARY_DNS (  8,   8,   4,   4);
 
 // --- WEB INTERFACE ---
 #define HOSTNAME      "cloesmart"
-#define WEB_PORT      80
+#define WEB_PORT      8080
 #define WEB_AUTH_USER "admin"
 
 // --- FIRMWARE ---
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.1.0"
 
 // thermometer
 const float DEFAULT_TARGET_TEMP = 21.0f;  // °C
