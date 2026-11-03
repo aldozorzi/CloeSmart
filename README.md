@@ -8,6 +8,7 @@ It can be managed remotely with Telegram and locally through a web interface ser
 * **Advanced Crono:** Daily scheduling for power ON/OFF saved in non-volatile memory via ESP32 Preferences.
 * **Anti-Cooldown Safety:** Automatic "Pulse" system during modulation to keep the stove active without overheating.
 * **Local Web Interface:** A responsive web UI and HTTP API served directly by the ESP32. It works on the local network even when the Internet connection is down.
+* **Alexa Voice Control (Local):** Native Philips Hue Bridge emulation via Espalexa. Alexa discovers "Stufa" as a standard Hue light on the LAN. No cloud, no Skill, no account linking. Voice commands: "Alexa, accendi Stufa" / "Alexa, spegni Stufa".
 * **Firmware Update over HTTP:** Upload a new `firmware.bin` from the web UI or with `curl`, without a USB cable. The update is manual and protected by the administrator password.
 * **Multi-Core Execution:** Asynchronous handling with Core 0 dedicated to Telegram, the web server and WiFi, and Core 1 for physical relay control.
 * **Access Security:** Telegram whitelist with real-time authorization requests; HTTP Basic authentication for the local web interface.
@@ -41,7 +42,7 @@ Before flashing the ESP32, you **must** review the `include/config.h`. These par
 * **KICKSTART_DURATION**: Default is `30000` (30 seconds). This defines how long the relay closes to "wake up" the stove and reset its internal shutdown timer.
 * **USE_STATIC_IP**: Default is `0` (DHCP). Set it to `1` to apply the static `LOCAL_IP`, `GATEWAY`, `SUBNET`, `PRIMARY_DNS` and `SECONDARY_DNS` already defined in `config.h`. The static configuration is optional: leave it at `0` if your router assigns addresses via DHCP.
 * **HOSTNAME**: Default is `"cloesmart"`. It is sent to the router as the DHCP hostname and used by mDNS as `cloesmart.local`.
-* **WEB_PORT**: Default is `80`. Port of the local web interface and HTTP API.
+* **WEB_PORT**: Default is `8080`. Port of the local web interface and HTTP API. Port 80 is reserved for Hue Bridge emulation (Alexa).
 * **WEB_AUTH_USER**: Default is `"admin"`. HTTP Basic authentication user.
 * **FW_VERSION**: Firmware version shown in `/status` (or the localized status command), in the web UI and in the API status response.
 
@@ -80,21 +81,23 @@ Do not use third-party "ID bots". Use the official Telegram API via your browser
    * `ArduinoJson`
    * `ezTime`
    * `OneWire` / `DallasTemperature`
+   * `Espalexa`
 5. Build and flash the first time over USB:
    ```bash
    pio run -e esp32dev -t upload
    ```
    The `board_upload.before_reset = usb_reset` option is required by the ESP32-C3 USB-Serial/JTAG interface.
+  Build flags `ARDUINO_USB_CDC_ON_BOOT=1` and `ARDUINO_USB_MODE=1` are set in `platformio.ini` to enable USB CDC serial on boot.
 6. Subsequent updates can be performed over the local network from the web interface, without a cable.
 
 ---
 
 ## 🌐 Local Web Interface
 
-The ESP32 serves a web interface and an HTTP API on port `80` (configurable with `WEB_PORT`). No Internet connection is required: as long as the local network is working, the interface is reachable.
+The ESP32 serves a web interface and an HTTP API on port `8080` (configurable with `WEB_PORT`). Port 80 is reserved for the Philips Hue Bridge emulation used by Alexa. No Internet connection is required: as long as the local network is working, the interface is reachable.
 
-* URL: `http://<device-ip>/`
-* mDNS alias: `http://cloesmart.local/` (supported by most desktop browsers; some Android devices may not resolve `.local`, so use the IP shown in `/status`)
+* URL: `http://<device-ip>:8080/`
+* mDNS alias: `http://cloesmart.local:8080/` (supported by most desktop browsers; some Android devices may not resolve `.local`, so use the IP shown in `/status`)
 * DHCP hostname: `cloesmart`
 
 The web interface is protected by HTTP Basic authentication:
@@ -125,17 +128,20 @@ All commands share the same implementation (`processCommand()`), so behaviour is
 
 ### HTTP API
 
-The API accepts the same command strings:
+The API accepts the same command strings (port 8080):
 
 ```bash
 # Status as JSON
-curl -u admin:'YOUR_PASSWORD' http://cloesmart.local/api/status
+curl -u admin:'YOUR_PASSWORD' http://cloesmart.local:8080/api/status
 
 # Send a command (form encoded)
-curl -u admin:'YOUR_PASSWORD' -d "cmd=/on" http://cloesmart.local/api/command
+curl -u admin:'YOUR_PASSWORD' -d "cmd=/on" http://cloesmart.local:8080/api/command
 
 # Set the target temperature
-curl -u admin:'YOUR_PASSWORD' -d "cmd=/set_temp 21.5" http://cloesmart.local/api/command
+curl -u admin:'YOUR_PASSWORD' -d "cmd=/set_temp 21.5" http://cloesmart.local:8080/api/command
+
+# Reboot device
+curl -u admin:'YOUR_PASSWORD' -X POST http://cloesmart.local:8080/api/reboot
 ```
 
 `GET /api/status` returns JSON with English keys: `state`, `enabled`, `temperature_c`, `target_c`, `crono_enabled`, `crono_on`, `crono_off`, `time`, `uptime_s`, `version`, `ip`, `rssi`.
@@ -145,6 +151,8 @@ curl -u admin:'YOUR_PASSWORD' -d "cmd=/set_temp 21.5" http://cloesmart.local/api
 ```json
 {"ok":true,"response":"..."}
 ```
+
+`POST /api/reboot` restarts the ESP32 (useful to restart Alexa discovery).
 
 ---
 
@@ -177,6 +185,28 @@ Notes:
 * During the upload the relay is forced OFF and the schedule is suspended.
 * There is no automatic rollback: if a newly flashed firmware cannot connect to WiFi, USB recovery is required.
 * Firmware upload is protected by the same HTTP Basic authentication as the rest of the interface; there is no separate OTA password.
+
+## 🗣️ Alexa Voice Control (Local, No Cloud)
+
+The device emulates a **Philips Hue Bridge** on port 80 using the **Espalexa** library. Alexa discovers the device natively on the LAN — **no cloud account, no Skill, no Internet required**.
+
+### Setup
+1. Ensure the device is on the same LAN as your Echo/Alexa app.
+2. Open the Alexa app → **Dispositivi** → **+** → **Aggiungi dispositivo** → **Altro** → attendi 60–90 secondi.
+3. Alexa troverà "**Stufa**" come luce Hue.
+4. Comandi vocali: **"Alexa, accendi Stufa"** / **"Alexa, spegni Stufa"**.
+
+### Technical Details
+- **Bridge emulation**: Espalexa (port 80) → `/description.xml`, `/api/<user>/lights`, `/api/<user>/lights/<id>/state`
+- **SSDP discovery**: Dedicated FreeRTOS task (`taskHueSSDP`) on multicast 239.255.255.250:1900
+- **Device exposed**: "Stufa" (on/off switch, mapped to `CMD_ON`/`CMD_OFF`)
+- **UUID stabile**: `uuid:2f402f80-da50-11e1-9b23-aca704b7f6e0`
+- **Endpoints Alexa**:
+  - `GET /description.xml` — Bridge description
+  - `GET /api/<user>/lights` — Lista luci
+  - `PUT /api/<user>/lights/<id>/state` — `{"on":true/false}`
+
+> ⚠️ Porta 80 riservata al bridge Hue. L'interfaccia web è su porta 8080. Se la scansione Alexa non trova il dispositivo, ripeti la scansione "Altro" 2-3 volte.
 
 ## 🔌 Hardware Connection & Logic
 
