@@ -34,6 +34,9 @@
 
 #define USER_GRANTED         "🎉 Ottime notizie! Il proprietario ha accettato la tua richiesta. Ora puoi usare il comando /menu"
 
+// Device
+#define DEVICE_NAME          "Stufa"
+
 // CRONO
 #define TIMEZONE                    "Europe/Rome"
 #define MSG_CHRONO_STATUS           "📅 *Stato Crono*\n"

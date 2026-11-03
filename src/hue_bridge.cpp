@@ -15,7 +15,7 @@ static Espalexa espalexa;
 // Callback quando Alexa invia comando on/off
 void hueCallback(uint8_t brightness, uint32_t rgb) {
   bool state = (brightness > 0);
-  LOG(String("Hue cmd: Stufa -> ") + (state ? "ON" : "OFF"));
+  LOG(String("Hue cmd: ") + DEVICE_NAME + " -> " + (state ? "ON" : "OFF"));
   String cmd = state ? CMD_ON : CMD_OFF;
   processCommand(cmd);
 }
@@ -136,7 +136,7 @@ void taskHueSSDP(void *pvParameters) {
 void taskHueBridge(void *pvParameters) {
   LOG("Hue Bridge (Espalexa) task started.");
 
-  espalexa.addDevice("Stufa", hueCallback);
+  espalexa.addDevice(DEVICE_NAME, hueCallback);
   espalexa.begin();
   LOG("Hue Bridge: Espalexa started on port 80");
 
