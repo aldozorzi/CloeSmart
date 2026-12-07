@@ -78,6 +78,10 @@ void taskStoveControl(void *pvParameters) {
 
       case STATE_OFF:
         digitalWrite(RELAY_PIN, LOW);
+        // Reset del latch: se la stufa viene spenta mentre isTargetReached e'
+        // true (es. T nella banda d'isteresi), alla riaccensione deve
+        // rivalutare invece di entrare subito in modulazione.
+        isTargetReached = false;
         if (isStoveEnabled) {
           currentStoveState = STATE_WORK;
         }
